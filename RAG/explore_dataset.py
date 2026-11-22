@@ -7,7 +7,7 @@ from ingestion import (
     generate_embeddings,
     create_vector_index,
 )
-from retrieval import create_bm25_index
+from retrieval import create_bm25_index, build_label_index
 
 TARGET_DOC = "jpmorgan_chase_2024"
 
@@ -65,6 +65,7 @@ def build_pipeline(force=False):
         "chunks": chunks,
         "vector_index": create_vector_index(chunks),
         "bm25_index": create_bm25_index(chunks),
+        "label_index": build_label_index(chunks),
     }
 
     return _PIPELINE

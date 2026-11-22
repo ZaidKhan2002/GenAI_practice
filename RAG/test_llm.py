@@ -1,15 +1,25 @@
+"""Command-line test for the full RAG pipeline (same retrieval path as main.py).
+
+Usage:
+    python test_llm.py --ping               only check that Ollama answers
+    python test_llm.py                      run the default question
+    python test_llm.py "your question"      run a question of your own
+"""
+
+import json
+import logging
 import sys
+
 import ollama
 
 from explore_dataset import build_pipeline
 from generation import MODEL_NAME
-from retrieval import (
-    retrieve_chunks,
-    retrieve_bm25,
-    reciprocal_rank_fusion,
-)
-from reranking import reranker, rerank_results
+from reranking import reranker
+from retrieval import retrieve_context, rewrite_query
 from validation import answer_rag_query
+
+DEFAULT_QUESTION = "What was JPMorgan's net income in 2024?"
+
 
 def ping_llm():
     """Quick check that Ollama is running and the model responds."""
@@ -27,54 +37,43 @@ def ping_llm():
     print(response["message"]["content"])
 
 
-def run_query(query, pipe, verbose=True):
-    chunks = pipe["chunks"]
+def run_query(question, pipe):
+    """Same steps as the /ask endpoint: rewrite -> retrieve -> generate -> validate."""
 
-    # Semantic + keyword retrieval
-    semantic_results = retrieve_chunks(
-        query, pipe["vector_index"], chunks, top_k=20
-    )
-    bm25_results = retrieve_bm25(
-        query, pipe["bm25_index"], chunks, top_k=20
-    )
+    query = rewrite_query(question)
 
-    # Hybrid fusion
-    fused_chunks = reciprocal_rank_fusion(
-        bm25_results, semantic_results, chunks, top_k=20
+    context = retrieve_context(
+        query,
+        pipe["chunks"],
+        pipe["vector_index"],
+        pipe["bm25_index"],
+        reranker,
+        pipe["label_index"]
     )
 
-    # Reranking (the reranker must be passed explicitly)
-    reranked_chunks = rerank_results(query, fused_chunks, reranker, top_k=5)
+    response = answer_rag_query(query, context)
+    response["question"] = question
+    response["interpreted_question"] = query
 
-    if verbose:
-        print("\nTop chunks sent to the LLM:")
-        for r in reranked_chunks:
-            print(
-                f"  {r['chunk_id']:<40} {r['chunk_type']:<9} "
-                f"page={r['page']:<4} score={r['cross_encoder_score']:.3f}"
-            )
-
-    # Generate and validate
-    return answer_rag_query(query, reranked_chunks)
+    return response
 
 
 if __name__ == "__main__":
 
-    # python test_llm.py --ping   -> only test Ollama, skip the RAG pipeline
+    # Show retrieved chunks and the raw LLM output while testing
+    logging.basicConfig(level=logging.WARNING)
+    logging.getLogger("rag").setLevel(logging.DEBUG)
+
     if "--ping" in sys.argv:
         ping_llm()
         sys.exit(0)
 
-    query = (
-        " ".join(sys.argv[1:])
-        if len(sys.argv) > 1
-        else "What was JPMorgan's net income in 2024?"
-    )
+    question = " ".join(sys.argv[1:]) or DEFAULT_QUESTION
 
     pipe = build_pipeline()
 
-    print(f"\nQuestion: {query}")
-    response = run_query(query, pipe)
+    print(f"\nQuestion: {question}")
+    response = run_query(question, pipe)
 
     print("\nRAG Response:")
-    print(response)
+    print(json.dumps(response, indent=2, default=str))
