@@ -171,6 +171,16 @@ def reciprocal_rank_fusion(
 # Rules run in order; each pattern is compiled once at import time.
 
 _QUERY_REWRITE_SPEC = [
+    # "FY2024", "fiscal 2024" -> "2024" (so the year checks can see the year)
+    (r"\b(?:FY|fiscal(?:\s+year)?)\s*'?(\d{4})\b", r"\1"),
+    # wording variants of the report's own row labels
+    (r"\battributable to common (?:share|stock)holders\b",
+     "applicable to common stockholders"),
+    (r"\btop[- ]?line(?:\s+(?:revenues?|sales))?\b", "total net revenue"),
+    (r"\binterest\b.{0,40}?\b(?:after|net of|less)\b.{0,40}?\binterest (?:paid|expense)\b",
+     "net interest income"),
+    (r"\b(?:set aside|reserved?)\s+(?:for\s+)?credit losses\b",
+     "provision for credit losses"),
     # "net income excluding taxes", "profit before tax" -> pre-tax income row
     (
         r"\b(?:net\s+)?(?:income|profit|earnings)\s+"
@@ -192,7 +202,7 @@ _QUERY_REWRITE_SPEC = [
         r"\b(?:net\s+)?(?<!retained )(?:profits?|earnings)\b(?!\s+per\s+share)",
         "net income",
     ),
-    (r"\bbottom line\b", "net income"),
+    (r"\bbottom[- ]line\b", "net income"),
     (r"\btotal revenues?\b", "total net revenue"),
 ]
 
@@ -307,40 +317,57 @@ def build_label_index(chunks):
     return index
 
 
+def _label_candidates(label_index):
+    """Phrase in a question -> the row label it resolves to.
+
+    "noninterest expense" resolves to "total noninterest expense" when that
+    row exists, even if a bare "noninterest expense" row exists too (the bare
+    one is a sub-line of the total, not the metric people ask about).
+    """
+
+    candidates = {label: label for label in label_index}
+
+    for label in label_index:
+        if label.startswith("total "):
+            candidates[label[len("total "):]] = label
+
+    return candidates
+
+
 def find_question_labels(query, label_index):
     """Row labels the question names, without counting a label twice.
 
     "difference between net income and net income applicable to common
-    stockholders" -> both labels. The longest label claims its words first, so
-    "net income" is not also found inside "net income applicable to ...".
+    stockholders" -> both labels. The longest phrase claims its words first,
+    so "net income" is not also found inside "net income applicable to ...".
     """
 
-    text = f" {validation.normalize_label(query)} "
+    candidates = _label_candidates(label_index)
+    text = f" {validation.label_key(query)} "
     found = []
 
-    for label in sorted(label_index, key=len, reverse=True):
+    for phrase in sorted(candidates, key=len, reverse=True):
 
-        if len(label.split()) < MIN_LABEL_WORDS:
+        if len(phrase.split()) < MIN_LABEL_WORDS:
             continue
 
-        needle = f" {label} "
+        needle = f" {phrase} "
         position = text.find(needle)
 
         if position == -1:
             continue
 
-        found.append(label)
+        found.append(candidates[phrase])
 
-        # Mask every occurrence (same length) so shorter labels can't match inside
+        # Mask every occurrence (same length) so shorter phrases can't match inside
         while position != -1:
             text = (
-                text[:position] + " " + "#" * len(label) + " "
+                text[:position] + " " + "#" * len(phrase) + " "
                 + text[position + len(needle):]
             )
             position = text.find(needle)
 
-    return found
-
+    return list(dict.fromkeys(found))
 
 def exact_label_chunks(query, label_index):
     """Primary-statement rows for every row label the question names."""

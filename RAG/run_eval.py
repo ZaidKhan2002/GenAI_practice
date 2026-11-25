@@ -45,7 +45,7 @@ def score(item, response):
     if abstained:
         return MISSED
 
-    expected = normalize_numeric_value(item["expected_value"])
+    expected = normalize_numeric_value(item.get("expected_value", item["expect"]))
     actual = normalize_numeric_value(response.get("value"))
 
     if expected is None or actual is None:
@@ -99,6 +99,7 @@ def main():
             "answer": response.get("answer"),
             "value": response.get("value"),
             "error": response.get("error"),
+            "expected": item.get("expected_value", item["expect"]),
         })
 
         print(f"[{outcome:<7}] {item['id']} {item['category']:<22} {item['question']}")

@@ -199,8 +199,23 @@ def is_primary_statement(chunk):
 normalize_label = _norm_label   # public name, used by retrieval.py
 
 
+def _singular(word):
+    """expenses -> expense. Applied to both sides of every label comparison."""
+
+    if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
+        return word[:-1]
+
+    return word
+
+
+def label_key(text):
+    """Comparison form of a row label or question: lowercase, no punctuation, singular."""
+
+    return " ".join(_singular(word) for word in _norm_label(text).split())
+
+
 def primary_row_label(chunk):
-    """Normalised row label of a primary-statement table row, else None."""
+    """Comparison key of a primary-statement table row's label, else None."""
 
     facts = _table_row_facts(chunk)
 
@@ -210,7 +225,7 @@ def primary_row_label(chunk):
     if REQUIRE_PRIMARY_STATEMENT and not is_primary_statement(chunk):
         return None
 
-    return _norm_label(facts[0])
+    return label_key(facts[0])
 
 def chunk_supports(chunk, metric, year, number):
     """True if the chunk really contains this exact metric / year / value."""
@@ -707,8 +722,50 @@ def _finalize_add_subtract(response, values, years):
 # STEP 7: MAIN PIPELINE
 # ==================================================
 
-def _answer_calculation(response, query):
+_PERCENT_WORDING = re.compile(r"%|\bpercent(?:age)?\b", re.IGNORECASE)
+
+
+def _finalize_change_with_percent(response, values, years):
+    """A change over time asked without percent wording ("growth in X"):
+    the amount is the headline, the percent is added to the text."""
+
+    metrics = {label_key(item["metric"]) for item in response["supporting_evidence"]}
+
+    if len(metrics) != 1 or not _has_two_distinct_years(years):
+        return create_abstention_response(
+            "A change over time needs the same metric for two different years."
+        )
+
+    response["calculation"]["operation"] = "subtract"
+    result = _finalize_add_subtract(response, values, years)
+
+    pct = compute_percent_change(values, years)
+
+    if not result.get("insufficient_evidence") and pct is not None:
+        result["answer"] += f"; relative change {pct:+}%"
+
+    return result
+
+
+def _answer_calculation(response, query, retrieved_chunks):
     """Calculation path: verified figures in, code-computed result out."""
+
+    # Every metric used must be one the question names
+    named = _question_labels(retrieved_chunks)
+
+    if not named:
+        return create_abstention_response(
+            "The question does not name statement rows that the calculation "
+            "can be verified against."
+        )
+
+    used = {label_key(item["metric"]) for item in response["supporting_evidence"]}
+
+    if not used <= named:
+        return create_abstention_response(
+            "The calculation uses a metric the question does not name "
+            f"(question names: {sorted(named)}; calculation used: {sorted(used)})."
+        )
 
     values, years, error = _extract_integer_figures(response["supporting_evidence"])
 
@@ -716,6 +773,15 @@ def _answer_calculation(response, query):
         return create_abstention_response(error)
 
     operation = response["calculation"]["operation"]
+    wants_percent = bool(_PERCENT_WORDING.search(query))
+    one_metric_two_years = len(used) == 1 and _has_two_distinct_years(years)
+
+    # The question's wording decides percent vs amount, not the model's pick
+    if operation == "subtract" and wants_percent and one_metric_two_years:
+        operation = response["calculation"]["operation"] = "percent_change"
+
+    if operation == "percent_change" and not wants_percent:
+        return _finalize_change_with_percent(response, values, years)
 
     if operation == "percent_change":
         return _finalize_percent_change(response, values, years)
@@ -724,6 +790,24 @@ def _answer_calculation(response, query):
         return _finalize_percent_of(response, values, years, query)
 
     return _finalize_add_subtract(response, values, years)
+
+# def _answer_calculation(response, query):
+#     """Calculation path: verified figures in, code-computed result out."""
+
+#     values, years, error = _extract_integer_figures(response["supporting_evidence"])
+
+#     if error:
+#         return create_abstention_response(error)
+
+#     operation = response["calculation"]["operation"]
+
+#     if operation == "percent_change":
+#         return _finalize_percent_change(response, values, years)
+
+#     if operation == "percent_of":
+#         return _finalize_percent_of(response, values, years, query)
+
+#     return _finalize_add_subtract(response, values, years)
 
 def _best_supporting_chunk(response, retrieved_chunks):
     """The verified chunk to cite: the model's own page if valid, else the first."""
@@ -771,23 +855,21 @@ def _answer_single_value(response, retrieved_chunks):
             f"unit={response.get('unit')!r})."
         )
 
-    # The metric is now a verified row label. Is it the one the question names?
+    # The answer must be for a row the question names (see
+    # retrieval.exact_label_chunks). A question that names no row can't be
+    # checked, so it abstains instead of trusting the model's choice of row.
     named = _question_labels(retrieved_chunks)
 
-    if named:
-        # The question names a row: the answer must be for that row. The
-        # model's own evidence labels don't matter, since the evidence is
-        # rebuilt from the verified row below.
-        if _norm_label(response["metric"]) not in named:
-            return create_abstention_response(
-                "The answer is for a different metric than the one asked about "
-                f"(asked: {sorted(named)}, answered: {_norm_label(response['metric'])!r})."
-            )
-    elif not validate_answer_matches_evidence(response):
-        # No named row to check against: fall back to the model's consistency
+    if not named:
         return create_abstention_response(
-            "The answer does not match its own supporting evidence "
-            f"(answer metric: {_norm_label(response['metric'])!r})."
+            "The question does not name a statement row that the answer "
+            "can be verified against."
+        )
+
+    if label_key(response["metric"]) not in named:
+        return create_abstention_response(
+            "The answer is for a different metric than the one asked about "
+            f"(asked: {sorted(named)}, answered: {label_key(response['metric'])!r})."
         )
 
     # Everything below is built from the verified row, not from the model
@@ -967,7 +1049,7 @@ def answer_rag_query(query, retrieved_chunks):
         )
 
     if is_calculation:
-        result = _answer_calculation(response, query)
+            result = _answer_calculation(response, query, retrieved_chunks)
     else:
         result = _answer_single_value(response, retrieved_chunks)
 

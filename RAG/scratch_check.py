@@ -20,13 +20,15 @@ from retrieval import (
     find_question_labels,
     rewrite_query,
     select_context,
-    build_search_query
+    build_search_query,
+    exact_label_chunks
 )
 from validation import (
     answer_rag_query,
     chunk_supports,
     compute_percent_change,
     has_year_evidence,
+    label_key
 )
 
 if "--verbose" not in sys.argv:
@@ -98,6 +100,16 @@ NARRATIVE_SEGMENT = make_narrative_chunk(
     "p76_n0", "Net income in 2023 for the segment was $17.6 billion.", page=76)
 OUTLOOK = make_narrative_chunk(
     "p10_n0", "Management expects growth in 2025.", page=10)
+
+Q_PERCENT = "What was the percentage change in net income from 2023 to 2024?"
+Q_GROWTH = "What was the growth in net income from 2023 to 2024?"
+Q_RATIO_PLURAL = "What percentage of total net revenue was consumed by noninterest expenses in 2024?"
+Q_Q40 = "How much did JPMorgan generate from interest after accounting for interest paid in 2024?"
+
+NET_INTEREST_INCOME = make_table_chunk(
+    "p174_t10", "Net interest income", {2024: "92,583", 2023: "89,267"})
+# The q51 failure: a bare "Noninterest expense" row next to "Total noninterest expense"
+ODD_EXPENSE = make_table_chunk("p174_t18", "Noninterest expense", {2024: "51,357"})
 
 
 def test_search_query_strips_calculation_wording():
@@ -177,11 +189,16 @@ def calc_response(operation, result=None, evidence=None, **overrides):
 
 
 def run(response, chunks, question):
-    """Run answer_rag_query with the LLM replaced by a canned response."""
+    """Run answer_rag_query like production: exact-label rows are flagged first."""
+
+    index = build_label_index(chunks)
+    exact = [dict(c, exact_label=True) for c in exact_label_chunks(question, index)]
+    exact_ids = {c["chunk_id"] for c in exact}
+    context = exact + [c for c in chunks if c["chunk_id"] not in exact_ids]
 
     validation.generate_answer = lambda prompt: copy.deepcopy(response)
 
-    return answer_rag_query(question, chunks)
+    return answer_rag_query(question, context)
 
 
 def abstained(result):
@@ -261,11 +278,6 @@ def test_subtract_increase():
     r = run(calc_response("subtract"), [NET_INCOME], Q_CHANGE)
     assert r.get("value") == "8,919" and "increase" in r["answer"], r
 
-
-def test_percent_change():
-    """percent_change: 18.00% increase"""
-    r = run(calc_response("percent_change", "18.00"), [NET_INCOME], Q_CHANGE)
-    assert r.get("value") == "18.00%" and "increase" in r["answer"], r
 
 
 def test_wrong_model_arithmetic_corrected():
@@ -518,20 +530,89 @@ def test_labels_net_income_and_applicable():
     found = find_question_labels(
         "What was the difference between net income and net income applicable "
         "to common stockholders in 2024?", LABEL_INDEX)
-    assert set(found) == {"net income",
-                          "net income applicable to common stockholders"}, found
+    assert set(found) == {
+        label_key("net income"),
+        label_key("net income applicable to common stockholders"),
+    }, found
 
 
 def test_labels_longer_label_wins():
     """labels: the longer label does not also count the shorter one"""
     found = find_question_labels(
         "What was net income applicable to common stockholders in 2024?", LABEL_INDEX)
-    assert found == ["net income applicable to common stockholders"], found
+    assert found == [label_key("net income applicable to common stockholders")], found
 
 
 def test_labels_segment_rows_not_indexed():
     """labels: segment table rows are not in the index"""
     assert [c["page"] for c in LABEL_INDEX["net income"]] == [174]
+
+
+
+def test_percent_wording_picks_percent():
+    """percent: 'percentage' in the question gives a percent answer"""
+    r = run(calc_response("percent_change", "18.00"), [NET_INCOME], Q_PERCENT)
+    assert r.get("value") == "18.00%" and "increase" in r["answer"], r
+
+
+def test_percent_wording_overrides_subtract():
+    """percent: the model chose subtract but the question asks for a percentage"""
+    r = run(calc_response("subtract", "8,919"), [NET_INCOME], Q_PERCENT)
+    assert r.get("value") == "18.00%", r
+
+
+def test_growth_without_percent_wording_gives_amount_and_percent():
+    """q49: 'growth' alone -> amount as the headline, percent in the text"""
+    r = run(calc_response("percent_change", "18.00"), [NET_INCOME], Q_GROWTH)
+    assert r.get("value") == "8,919" and "18.00%" in r["answer"], r
+
+
+def test_unnamed_row_abstains():
+    """q40: a question that names no statement row abstains"""
+    r = run(
+        single_response(metric="Interest income", value="193,933",
+                        supporting_evidence=[ev("Interest income", "193,933")]),
+        [INTEREST_INCOME, NET_INTEREST_INCOME], Q_Q40,
+    )
+    assert abstained(r), r
+
+
+def test_q40_rewrite_names_net_interest_income():
+    """q40: after the rewrite the question names net interest income"""
+    r = run(
+        single_response(metric="Net interest income", value="92,583",
+                        supporting_evidence=[ev("Net interest income", "92,583")]),
+        [INTEREST_INCOME, NET_INTEREST_INCOME], rewrite_query(Q_Q40),
+    )
+    assert r.get("value") == "92,583", r
+
+
+def test_vocabulary_rewrites():
+    """rewrite: FY2024, top-line, attributable/shareholders, set aside"""
+    assert (rewrite_query("What was the bank's top-line revenue for FY2024?")
+            == "What was the bank's total net revenue for 2024?")
+    assert "applicable to common stockholders" in rewrite_query(
+        "What was net income attributable to common shareholders in 2024?")
+    assert "provision for credit losses" in rewrite_query(
+        "How much did JPMorgan set aside for credit losses in 2024?")
+
+
+def test_plural_and_total_resolution():
+    """labels: 'noninterest expenses' resolves to 'total noninterest expense'"""
+    idx = build_label_index([REVENUE, EXPENSE, ODD_EXPENSE])
+    found = find_question_labels(Q_RATIO_PLURAL, idx)
+    assert set(found) == {"total net revenue", "total noninterest expense"}, found
+
+
+def test_odd_expense_row_abstains():
+    """q51: the bare 'Noninterest expense' row (51,357) is not the total -> abstain"""
+    r = run(
+        calc_response("percent_of", "28.92",
+                      [ev("Noninterest expense", "51,357"),
+                       ev("Total net revenue", "177,556")]),
+        [ODD_EXPENSE, REVENUE, EXPENSE], Q_RATIO_PLURAL,
+    )
+    assert abstained(r), r
 
 
 # ==================================================
