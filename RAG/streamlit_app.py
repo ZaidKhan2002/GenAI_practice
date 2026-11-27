@@ -8,7 +8,7 @@ import os
 import requests
 import streamlit as st
 
-API_URL = "http://127.0.0.1:8000"
+API_URL = os.getenv("RAG_API_URL", "http://127.0.0.1:8000").rstrip("/")
 TIMEOUT_SECONDS = 120   # a local 4B model can take a while on CPU
 MAX_HISTORY = 10
 
@@ -47,7 +47,7 @@ def ask_api(question):
             timeout=TIMEOUT_SECONDS,
         )
     except requests.ConnectionError:
-        return None, "Cannot reach the API. Is `uvicorn main:app` running?"
+        return None, f"Cannot reach the API at {API_URL}. Is it running?"
     except requests.Timeout:
         return None, "The API took too long to answer. Try again."
 
@@ -131,7 +131,7 @@ with st.sidebar:
         st.success("API connected")
     else:
         st.error("API not reachable")
-        st.caption("Start it with `uvicorn main:app`")
+        st.caption(f"Check that the API is running at {API_URL}")
 
     st.subheader("Try an example")
     clicked_example = None
