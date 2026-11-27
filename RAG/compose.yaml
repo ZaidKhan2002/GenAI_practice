@@ -1,0 +1,50 @@
+services:
+  api:
+    build: .
+    image: finance-rag:local
+    env_file: .env
+    environment:
+      RAG_API_KEY: ${RAG_API_KEY:?Set RAG_API_KEY in .env}
+      # Replaces the local address from .env
+      OLLAMA_HOST: http://host.docker.internal:11434
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - hf-cache:/home/app/.cache/huggingface
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10m
+    restart: unless-stopped
+
+  ui:
+    image: finance-rag:local
+    command:
+      - streamlit
+      - run
+      - streamlit_app.py
+      - --server.address=0.0.0.0
+      - --server.port=8501
+      - --server.headless=true
+      - --browser.gatherUsageStats=false
+    environment:
+      RAG_API_KEY: ${RAG_API_KEY:?Set RAG_API_KEY in .env}
+      RAG_API_URL: http://api:8000
+    ports:
+      - "127.0.0.1:8501:8501"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped
+
+volumes:
+  hf-cache:
+    name: rag-hf-cache   # reuses the cache you've already downloaded
