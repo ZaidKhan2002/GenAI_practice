@@ -6,8 +6,8 @@ Usage: python diagnose_labels.py "Total net revenue" "Net income"
 import re
 import sys
 
-from explore_dataset import load_documents
-from ingestion import process_documents
+from rag.explore_dataset import load_documents
+from rag.ingestion import process_documents
 
 
 def field(text, name):

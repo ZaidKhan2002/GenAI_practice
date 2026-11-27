@@ -2,12 +2,12 @@
 
 import re
 import logging
-import validation
+import rag.validation as validation
 
 import numpy as np
 from rank_bm25 import BM25Okapi
 
-from ingestion import get_sentence_model
+from rag.ingestion import get_sentence_model
 
 
 logger = logging.getLogger("rag.retrieval")
@@ -392,7 +392,7 @@ def retrieve_context(
 
     # Imported here so that importing this module (for example from
     # explore_dataset.py) doesn't load the cross-encoder model.
-    from reranking import rerank_results
+    from rag.reranking import rerank_results
 
     search_query = build_search_query(query)
     logger.debug("search query: %r", search_query)

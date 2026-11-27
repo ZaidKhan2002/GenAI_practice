@@ -2,22 +2,39 @@
 
 Run:  uvicorn main:app
 Docs: http://127.0.0.1:8000/docs
-Set RAG_DEBUG=1 to log the retrieved chunks and the raw LLM output.
+
+Environment variables:
+    RAG_API_KEY            required, 32+ characters
+    RATE_LIMIT_PER_MINUTE  optional, default 10
+    RAG_DEBUG=1            local use only: logs chunks and raw LLM output
 """
 
-import logging
 import os
+import logging
+import secrets
+import threading
+import time
+import unicodedata
+from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException, Request
-from pydantic import BaseModel, Field
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.security import APIKeyHeader
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from explore_dataset import load_documents
-from ingestion import process_documents, generate_embeddings, create_vector_index
-from reranking import reranker
-from retrieval import create_bm25_index, retrieve_context, rewrite_query, build_label_index
-from validation import answer_rag_query
+from rag.explore_dataset import load_documents
+from rag.ingestion import process_documents, generate_embeddings, create_vector_index
+from rag.reranking import reranker
+from rag.retrieval import (
+    create_bm25_index,
+    retrieve_context,
+    rewrite_query,
+    build_label_index,
+)
+from rag.validation import answer_rag_query
 
 
 # ==================================================
@@ -25,14 +42,100 @@ from validation import answer_rag_query
 # ==================================================
 # Only our own loggers ("rag.*") are verbose; libraries stay at WARNING.
 
-# logging.basicConfig(
-#     level=logging.WARNING,
-#     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-# )
-# logging.getLogger("rag").setLevel(
-#     logging.DEBUG if os.getenv("RAG_DEBUG") else logging.INFO
-# )
-# logger = logging.getLogger("rag.api")
+logging.basicConfig(
+    level=logging.WARNING,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    force=True,
+)
+logging.getLogger("rag").setLevel(
+    logging.DEBUG if os.getenv("RAG_DEBUG") == "1" else logging.INFO
+)
+logger = logging.getLogger("rag.api")
+
+
+# ==================================================
+# SECURITY: API KEY, RATE LIMIT, BODY SIZE
+# ==================================================
+
+API_KEY = os.getenv("RAG_API_KEY", "")
+RATE_LIMIT = int(os.getenv("RATE_LIMIT_PER_MINUTE", "10"))
+MAX_BODY_BYTES = 8192
+
+api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
+
+# In memory only: resets on restart and is not shared between workers
+_hits = defaultdict(deque)
+_hits_lock = threading.Lock()
+
+
+def check_rate_limit(request: Request):
+    """Allow RATE_LIMIT requests per client IP in any 60-second window."""
+
+    client = request.client.host if request.client else "unknown"
+    now = time.monotonic()
+
+    with _hits_lock:
+        hits = _hits[client]
+
+        while hits and now - hits[0] >= 60:
+            hits.popleft()
+
+        if len(hits) >= RATE_LIMIT:
+            raise HTTPException(
+                status_code=429,
+                detail="Too many requests",
+                headers={"Retry-After": "60"},
+            )
+
+        hits.append(now)
+
+
+def require_api_key(key: Optional[str] = Depends(api_key_header)):
+    if not key or not secrets.compare_digest(key.encode(), API_KEY.encode()):
+        raise HTTPException(status_code=401, detail="Invalid or missing API key")
+
+
+class LimitBodySize:
+    """Reject request bodies larger than max_bytes with a 413."""
+
+    def __init__(self, app, max_bytes=MAX_BODY_BYTES):
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+
+        body, more = b"", True
+
+        while more:
+            message = await receive()
+
+            if message["type"] == "http.disconnect":
+                return
+
+            body += message.get("body", b"")
+            more = message.get("more_body", False)
+
+            if len(body) > self.max_bytes:
+                reply = JSONResponse(
+                    {"detail": "Request too large"}, status_code=413
+                )
+                return await reply(scope, receive, send)
+
+        sent = False
+
+        async def replay():
+            """Hand the already-read body to the application once."""
+            nonlocal sent
+
+            if not sent:
+                sent = True
+                return {"type": "http.request", "body": body, "more_body": False}
+
+            return await receive()
+
+        await self.app(scope, replay, send)
 
 
 # ==================================================
@@ -43,7 +146,10 @@ from validation import answer_rag_query
 async def lifespan(app: FastAPI):
     """Runs once at startup (embedding every chunk is the slow part)."""
 
-    # logger.info("Application starting up...")
+    if len(API_KEY) < 32:
+        raise RuntimeError("Set RAG_API_KEY to a random key of 32+ characters")
+
+    logger.info("Application starting up...")
 
     documents = load_documents()
     chunks = generate_embeddings(process_documents(documents))
@@ -54,14 +160,23 @@ async def lifespan(app: FastAPI):
     app.state.label_index = build_label_index(chunks)
     app.state.reranker = reranker   # reuse the model loaded in reranking.py
 
-    #logger.info("Loaded %d pages, created %d chunks", len(documents), len(chunks))
+    logger.info("Loaded %d pages, created %d chunks", len(documents), len(chunks))
 
     yield
 
-   # logger.info("Application shutting down...")
+    logger.info("Application shutting down...")
 
 
 app = FastAPI(title="Finance RAG API", lifespan=lifespan)
+app.add_middleware(LimitBodySize)
+
+
+@app.exception_handler(RequestValidationError)
+async def handle_validation_error(request: Request, exc: RequestValidationError):
+    # Leave out "input", "ctx" and "loc", which can repeat what the user sent
+    errors = [{"type": e["type"], "msg": e["msg"]} for e in exc.errors()]
+
+    return JSONResponse(status_code=422, content={"detail": errors})
 
 
 # ==================================================
@@ -69,7 +184,19 @@ app = FastAPI(title="Finance RAG API", lifespan=lifespan)
 # ==================================================
 
 class QuestionRequest(BaseModel):
+    # Strips surrounding whitespace before the length check; rejects unknown fields
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
     question: str = Field(min_length=3, max_length=500)
+
+    @field_validator("question")
+    @classmethod
+    def reject_control_characters(cls, value: str) -> str:
+        # Unicode "C" categories include control and invisible format characters
+        if any(unicodedata.category(ch).startswith("C") for ch in value):
+            raise ValueError("question contains unsupported characters")
+
+        return value
 
 
 class Source(BaseModel):
@@ -98,9 +225,9 @@ class AskResponse(BaseModel):
     value: Optional[str] = None
     year: Optional[int] = None
     unit: Optional[str] = None
-    sources: list[Source] = []
-    supporting_evidence: list[Evidence] = []
-    calculation: Calculation = Calculation()
+    sources: list[Source] = Field(default_factory=list)
+    supporting_evidence: list[Evidence] = Field(default_factory=list)
+    calculation: Calculation = Field(default_factory=Calculation)
     insufficient_evidence: bool = False
     error: Optional[str] = None
     arithmetic_corrected: Optional[bool] = None   # only set for calculations
@@ -115,7 +242,13 @@ def health_check():
     return {"status": "healthy"}
 
 
-@app.post("/ask", response_model=AskResponse, response_model_exclude_unset=True)
+@app.post(
+    "/ask",
+    response_model=AskResponse,
+    response_model_exclude_unset=True,
+    # Order matters: failed key attempts also count toward the rate limit
+    dependencies=[Depends(check_rate_limit), Depends(require_api_key)],
+)
 def ask_question(body: QuestionRequest, request: Request):
     """Answer a question about the report.
 
@@ -128,7 +261,6 @@ def ask_question(body: QuestionRequest, request: Request):
 
     # Map everyday wording ("profit", "excluding taxes") to statement line items
     query = rewrite_query(original_question)
-    # logger.debug("question: %r -> %r", original_question, query)
 
     context = retrieve_context(
         query,
@@ -136,13 +268,17 @@ def ask_question(body: QuestionRequest, request: Request):
         state.vector_index,
         state.bm25_index,
         state.reranker,
-        state.label_index
+        state.label_index,
     )
 
     response = answer_rag_query(query, context)
 
     if response.get("error"):
-        raise HTTPException(status_code=502, detail=response["error"])
+        logger.error("answer generation failed")
+        raise HTTPException(
+            status_code=502,
+            detail="Unable to generate an answer. Please try again later.",
+        )
 
     response["question"] = original_question
     response["interpreted_question"] = query

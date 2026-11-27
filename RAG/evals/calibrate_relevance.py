@@ -1,6 +1,6 @@
-from explore_dataset import build_pipeline
-from reranking import reranker
-from retrieval import retrieve_context, rewrite_query
+from rag.explore_dataset import build_pipeline
+from rag.reranking import reranker
+from rag.retrieval import retrieve_context, rewrite_query
 
 IN_SCOPE = [
     "What was JPMorgan's net income in 2024?",

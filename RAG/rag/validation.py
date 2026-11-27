@@ -12,7 +12,7 @@ Flow (see answer_rag_query):
 import re
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
-from generation import create_rag_prompt, generate_answer
+from rag.generation import create_rag_prompt, generate_answer
 
 import logging
 
@@ -418,6 +418,10 @@ def create_abstention_response(reason):
         "error": None
     }
 
+def abstain_safely(message, detail):
+    """Fixed message for the user; detail only in debug logs."""
+    logger.debug("abstention detail: %s", detail)
+    return create_abstention_response(message)
 
 # ==================================================
 # STEP 6: CALCULATIONS (done in code, never by the LLM)
@@ -762,15 +766,15 @@ def _answer_calculation(response, query, retrieved_chunks):
     used = {label_key(item["metric"]) for item in response["supporting_evidence"]}
 
     if not used <= named:
-        return create_abstention_response(
-            "The calculation uses a metric the question does not name "
-            f"(question names: {sorted(named)}; calculation used: {sorted(used)})."
+        return abstain_safely(
+            "The calculation uses a metric the question does not name.",
+            (named, used)
         )
 
     values, years, error = _extract_integer_figures(response["supporting_evidence"])
 
     if error:
-        return create_abstention_response(error)
+        return abstain_safely("The calculation figures are not supported.", error)
 
     operation = response["calculation"]["operation"]
     wants_percent = bool(_PERCENT_WORDING.search(query))
@@ -790,24 +794,6 @@ def _answer_calculation(response, query, retrieved_chunks):
         return _finalize_percent_of(response, values, years, query)
 
     return _finalize_add_subtract(response, values, years)
-
-# def _answer_calculation(response, query):
-#     """Calculation path: verified figures in, code-computed result out."""
-
-#     values, years, error = _extract_integer_figures(response["supporting_evidence"])
-
-#     if error:
-#         return create_abstention_response(error)
-
-#     operation = response["calculation"]["operation"]
-
-#     if operation == "percent_change":
-#         return _finalize_percent_change(response, values, years)
-
-#     if operation == "percent_of":
-#         return _finalize_percent_of(response, values, years, query)
-
-#     return _finalize_add_subtract(response, values, years)
 
 def _best_supporting_chunk(response, retrieved_chunks):
     """The verified chunk to cite: the model's own page if valid, else the first."""
@@ -848,11 +834,9 @@ def _answer_single_value(response, retrieved_chunks):
         )
 
     if not validate_metric_year_unit(response, retrieved_chunks):
-        return create_abstention_response(
-            "The generated metric, year or unit could not be verified "
-            f"(metric={response.get('metric')!r}, "
-            f"year={response.get('year')!r}, "
-            f"unit={response.get('unit')!r})."
+        return abstain_safely(
+            "The generated metric, year or unit could not be verified.",
+            (response.get("metric"), response.get("year"), response.get("unit"))
         )
 
     # The answer must be for a row the question names (see
@@ -867,9 +851,9 @@ def _answer_single_value(response, retrieved_chunks):
         )
 
     if label_key(response["metric"]) not in named:
-        return create_abstention_response(
-            "The answer is for a different metric than the one asked about "
-            f"(asked: {sorted(named)}, answered: {label_key(response['metric'])!r})."
+        return abstain_safely(
+            "The answer is for a different metric than the one asked about.",
+            (named, response["metric"])
         )
 
     # Everything below is built from the verified row, not from the model
@@ -980,6 +964,23 @@ def _sources_from_evidence(supporting_evidence):
 
     return sources
 
+def has_conflicting_values(item, retrieved_chunks):
+    """True if primary-statement rows disagree on this metric and year."""
+
+    key = label_key(item["metric"])
+    values = set()
+
+    for chunk in retrieved_chunks:
+        if primary_row_label(chunk) != key:
+            continue
+
+        value = _table_row_facts(chunk)[1].get(int(item["year"]))
+
+        if value is not None:
+            values.add(value)
+
+    return len(values) > 1
+
 def answer_rag_query(query, retrieved_chunks):
     """Generate an answer for `query` and verify it against the evidence.
 
@@ -1033,9 +1034,9 @@ def answer_rag_query(query, retrieved_chunks):
             problems = explain_unverified_evidence(
                 supporting_evidence, retrieved_chunks
             )
-            return create_abstention_response(
-                "One or more supporting financial figures could not be "
-                "verified: " + "; ".join(problems)
+            return abstain_safely(
+                "One or more supporting figures could not be verified.",
+                problems
             )
 
         if not validate_evidence_citations(response, retrieved_chunks):
@@ -1053,8 +1054,18 @@ def answer_rag_query(query, retrieved_chunks):
     else:
         result = _answer_single_value(response, retrieved_chunks)
 
-    # Cite exactly the pages that contain the verified figures
-    if not result.get("insufficient_evidence"):
+    if result.get("error") is None and not result.get("insufficient_evidence"):
+        if not result.get("supporting_evidence"):
+            logger.warning("rejected: successful answer without evidence")
+            return create_abstention_response(
+                "The answer could not be verified against document evidence."
+            )
+        if any(has_conflicting_values(item, retrieved_chunks)
+               for item in result["supporting_evidence"]):
+                logger.warning("rejected: conflicting values in retrieved tables")
+                return create_abstention_response(
+                "The retrieved statements show conflicting values for this figure."
+            )
         result["sources"] = _sources_from_evidence(result["supporting_evidence"])
 
     return result

@@ -1,9 +1,9 @@
 import math
 import sys
 
-from explore_dataset import build_pipeline
-from retrieval import retrieve_bm25, retrieve_chunks, reciprocal_rank_fusion
-from reranking import reranker, rerank_results
+from rag.explore_dataset import build_pipeline
+from rag.retrieval import retrieve_bm25, retrieve_chunks, reciprocal_rank_fusion
+from rag.reranking import reranker, rerank_results
 
 evaluation_dataset = [
     {
@@ -391,7 +391,7 @@ def print_evaluation_summary(evaluation_scores):
 
 def evaluate_abstention(questions, pipe):
 
-    from validation import answer_rag_query
+    from rag.validation import answer_rag_query
 
     correct = 0
 

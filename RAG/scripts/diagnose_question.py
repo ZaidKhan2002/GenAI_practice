@@ -9,7 +9,7 @@ import contextlib
 import io
 import logging
 import sys
-from validation import MIN_RELEVANCE_SCORE
+from RAG.rag.validation import MIN_RELEVANCE_SCORE
 
 verbose = "--verbose" in sys.argv
 raw = "--raw" in sys.argv
@@ -47,10 +47,10 @@ def quiet():
 
 
 with quiet():
-    from explore_dataset import build_pipeline
-    from generation import MODEL_ABSTENTION_MESSAGE
-    from reranking import reranker, rerank_results
-    from retrieval import (
+    from rag.explore_dataset import build_pipeline
+    from rag.generation import MODEL_ABSTENTION_MESSAGE
+    from rag.reranking import reranker, rerank_results
+    from rag.retrieval import (
         CANDIDATES,
         RRF_K,
         build_search_query,
@@ -61,7 +61,7 @@ with quiet():
         select_context,
         retrieve_context
     )
-    from validation import (
+    from rag.validation import (
         _norm_label,
         _table_row_facts,
         answer_rag_query,

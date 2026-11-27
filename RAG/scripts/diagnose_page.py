@@ -5,7 +5,7 @@ Usage: python diagnose_page.py "Total assets"
 
 import sys
 
-from explore_dataset import load_documents
+from rag.explore_dataset import load_documents
 
 needle = sys.argv[1].lower()
 

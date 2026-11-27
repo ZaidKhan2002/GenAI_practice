@@ -1,24 +1,31 @@
+import hashlib
+import json
+
 from collections import Counter
 
 from datasets import load_dataset
 
-from ingestion import (
+from rag.ingestion import (
     process_documents,
     generate_embeddings,
     create_vector_index,
 )
-from retrieval import create_bm25_index, build_label_index
+from rag.retrieval import create_bm25_index, build_label_index
 
 TARGET_DOC = "jpmorgan_chase_2024"
+DATASET_ID = "vidore/vidore_v3_finance_en"
+DATASET_REVISION = "7f432c176d82e27546501ad8064a713ac3071809"
+EXPECTED_SHA256 = "16a1d498004adecf53ad3313aa9bee980e4b67771dbfe0bb1872276896fc9780"   # filled in at Step 3
+APPROVED_DOCUMENTS = frozenset({TARGET_DOC})
 
+def _read_pages(target_doc):
+    """Read approved pages at the pinned revision (not yet hash-verified)."""
 
-def load_documents(target_doc=TARGET_DOC):
-    """Load the pages of one document from the ViDoRe finance corpus."""
+    if target_doc not in APPROVED_DOCUMENTS:
+        raise ValueError("Document is not approved")
 
     dataset = load_dataset(
-        "vidore/vidore_v3_finance_en",
-        "corpus",
-        split="test"
+        DATASET_ID, "corpus", split="test", revision=DATASET_REVISION
     )
 
     # Drop heavy columns (e.g. page images) so iterating is fast
@@ -40,6 +47,39 @@ def load_documents(target_doc=TARGET_DOC):
         for page in pages
     ]
 
+
+def compute_content_hash(documents):
+    """SHA-256 over each page's ID, number and text."""
+
+    payload = json.dumps(
+        [[d["document_id"], d["page"], d["text"]] for d in documents],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def verify_documents(documents):
+    """Fail closed: raise unless the content is exactly what was approved."""
+
+    if not documents:
+        raise RuntimeError("No approved pages were loaded")
+
+    if any(d["document_id"] not in APPROVED_DOCUMENTS for d in documents):
+        raise RuntimeError("Unapproved document in loaded pages")
+
+    if compute_content_hash(documents) != EXPECTED_SHA256:
+        raise RuntimeError("Document integrity check failed")
+
+
+def load_documents(target_doc=TARGET_DOC):
+    """Load and verify the pages of an approved document."""
+
+    documents = _read_pages(target_doc)
+    verify_documents(documents)
+
+    return documents
 
 _PIPELINE = None
 

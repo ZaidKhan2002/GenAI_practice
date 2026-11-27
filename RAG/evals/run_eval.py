@@ -18,13 +18,13 @@ import sys
 import time
 from collections import defaultdict
 from decimal import Decimal
+from pathlib import Path
+from rag.explore_dataset import build_pipeline
+from scripts.test_llm import run_query
+from rag.validation import normalize_numeric_value
 
-from explore_dataset import build_pipeline
-from test_llm import run_query
-from validation import normalize_numeric_value
-
-QUESTIONS_FILE = "eval_questions.json"
-RESULTS_FILE = "eval_results.json"
+QUESTIONS_FILE = Path(__file__).resolve().parent / "eval_questions.json"
+RESULTS_FILE = Path(__file__).resolve().parent / "eval_results.json"
 PERCENT_TOLERANCE = Decimal("0.01")
 
 CORRECT, WRONG, MISSED, ERROR = "correct", "WRONG", "missed", "error"

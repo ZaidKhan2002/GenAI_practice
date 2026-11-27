@@ -13,9 +13,9 @@ import logging
 import sys
 from decimal import Decimal
 
-import validation
-from generation import parse_model_response
-from retrieval import (
+import rag.validation as validation
+from rag.generation import parse_model_response
+from rag.retrieval import (
     build_label_index,
     find_question_labels,
     rewrite_query,
@@ -23,7 +23,7 @@ from retrieval import (
     build_search_query,
     exact_label_chunks
 )
-from validation import (
+from rag.validation import (
     answer_rag_query,
     chunk_supports,
     compute_percent_change,

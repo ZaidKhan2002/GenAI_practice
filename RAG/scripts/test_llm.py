@@ -12,11 +12,11 @@ import sys
 
 import ollama
 
-from explore_dataset import build_pipeline
-from generation import MODEL_NAME
-from reranking import reranker
-from retrieval import retrieve_context, rewrite_query
-from validation import answer_rag_query
+from rag.explore_dataset import build_pipeline
+from rag.generation import MODEL_NAME
+from rag.reranking import reranker
+from rag.retrieval import retrieve_context, rewrite_query
+from rag.validation import answer_rag_query
 
 DEFAULT_QUESTION = "What was JPMorgan's net income in 2024?"
 

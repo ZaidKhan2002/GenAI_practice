@@ -4,7 +4,7 @@ Run (two terminals, both from the RAG folder):
     1. uvicorn main:app
     2. streamlit run streamlit_app.py
 """
-
+import os
 import requests
 import streamlit as st
 
@@ -43,6 +43,7 @@ def ask_api(question):
         response = requests.post(
             f"{API_URL}/ask",
             json={"question": question},
+            headers={"X-API-Key": os.getenv("RAG_API_KEY", "")},
             timeout=TIMEOUT_SECONDS,
         )
     except requests.ConnectionError:
@@ -53,10 +54,16 @@ def ask_api(question):
     if response.status_code == 200:
         return response.json(), None
 
-    if response.status_code == 422:
-        return None, "The question must be between 3 and 500 characters."
+    if response.status_code == 401:
+        return None, "API key rejected. Check that RAG_API_KEY matches the server's key."
 
-    # 502 = the LLM layer failed; show the server's reason
+    if response.status_code == 422:
+        return None, "The question is invalid. Use 3 to 500 characters, without line breaks or tabs."
+
+    if response.status_code == 429:
+        return None, "Too many requests. Wait a minute and try again."
+
+    # Other errors, e.g. 502 when the LLM layer fails
     try:
         detail = response.json().get("detail", response.text)
     except ValueError:

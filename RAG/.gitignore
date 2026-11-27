@@ -1,2 +1,20 @@
 /.venv
 ./__pycache__
+# Environment and secrets
+.venv/
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+
+# Python and system files
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+
+# Generated output
+*.log
+poison_results.txt
+results.txt
+eval_results.json
