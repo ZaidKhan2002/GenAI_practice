@@ -9,7 +9,7 @@ import contextlib
 import io
 import logging
 import sys
-from RAG.rag.validation import MIN_RELEVANCE_SCORE
+from rag.validation import MIN_RELEVANCE_SCORE
 
 verbose = "--verbose" in sys.argv
 raw = "--raw" in sys.argv
