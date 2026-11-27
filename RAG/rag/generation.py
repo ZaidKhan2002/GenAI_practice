@@ -417,12 +417,12 @@ def _chat(prompt):
     }
 
     try:
-        return ollama.chat(think=False, **kwargs)
+        return client.chat(think=False, **kwargs)
     except (TypeError, ollama.ResponseError):
         # Older client libraries reject `think`; models without thinking
         # support answer with a 400. Retry without it. Connection errors are
         # NOT caught here, so a stopped server fails fast.
-        return ollama.chat(**kwargs)
+        return client.chat(**kwargs)
 
 
 def _clean_llm_output(raw):
