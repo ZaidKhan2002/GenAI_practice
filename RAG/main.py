@@ -35,6 +35,7 @@ from rag.retrieval import (
     build_label_index,
 )
 from rag.validation import answer_rag_query
+from rag.observability import LogRequests, setup_logging
 
 
 # ==================================================
@@ -42,14 +43,7 @@ from rag.validation import answer_rag_query
 # ==================================================
 # Only our own loggers ("rag.*") are verbose; libraries stay at WARNING.
 
-logging.basicConfig(
-    level=logging.WARNING,
-    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    force=True,
-)
-logging.getLogger("rag").setLevel(
-    logging.DEBUG if os.getenv("RAG_DEBUG") == "1" else logging.INFO
-)
+setup_logging(debug=os.getenv("RAG_DEBUG") == "1")
 logger = logging.getLogger("rag.api")
 
 
@@ -169,6 +163,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Finance RAG API", lifespan=lifespan)
 app.add_middleware(LimitBodySize)
+app.add_middleware(LogRequests)
 
 
 @app.exception_handler(RequestValidationError)
@@ -262,6 +257,8 @@ def ask_question(body: QuestionRequest, request: Request):
     # Map everyday wording ("profit", "excluding taxes") to statement line items
     query = rewrite_query(original_question)
 
+    started = time.perf_counter()
+
     context = retrieve_context(
         query,
         state.chunks,
@@ -271,7 +268,24 @@ def ask_question(body: QuestionRequest, request: Request):
         state.label_index,
     )
 
+    retrieved = time.perf_counter()
     response = answer_rag_query(query, context)
+    answered = time.perf_counter()
+
+    if response.get("error"):
+        outcome = "error"
+    elif response.get("insufficient_evidence"):
+        outcome = "abstained"
+    else:
+        outcome = "answered"
+
+    # Timings and outcome only: never log the question or the answer here
+    logger.info(
+        "ask outcome=%s retrieval_ms=%.0f answer_ms=%.0f",
+        outcome,
+        (retrieved - started) * 1000,
+        (answered - retrieved) * 1000,
+    )
 
     if response.get("error"):
         logger.error("answer generation failed")

@@ -18,6 +18,11 @@ services:
       retries: 3
       start_period: 10m
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   ui:
     image: finance-rag:local
@@ -44,6 +49,11 @@ services:
       retries: 3
       start_period: 30s
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 volumes:
   hf-cache:
