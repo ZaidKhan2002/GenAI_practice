@@ -37,6 +37,7 @@ from rag.retrieval import (
 from rag.validation import answer_rag_query
 from rag.observability import LogRequests, setup_logging
 from rag.health import check_ollama
+from rag.metrics import record_outcome, snapshot
 
 
 # ==================================================
@@ -247,6 +248,10 @@ def readiness_check():
                  "ollama": status},
     )
 
+@app.get("/metrics", dependencies=[Depends(require_api_key)])
+def metrics():
+    return snapshot()
+
 @app.post(
     "/ask",
     response_model=AskResponse,
@@ -288,6 +293,8 @@ def ask_question(body: QuestionRequest, request: Request):
         outcome = "abstained"
     else:
         outcome = "answered"
+
+    record_outcome(outcome)
 
     # Timings and outcome only: never log the question or the answer here
     logger.info(

@@ -6,6 +6,7 @@ import uuid
 from contextvars import ContextVar
 
 from fastapi.responses import JSONResponse
+from rag.metrics import record_request
 
 request_id_var = ContextVar("request_id", default="-")
 logger = logging.getLogger("rag.requests")
@@ -88,5 +89,8 @@ class LogRequests:
                 scope["path"],
                 status,
                 (time.perf_counter() - start) * 1000,
+            )
+            record_request(
+                scope["path"], status, (time.perf_counter() - start) * 1000
             )
             request_id_var.reset(token)
