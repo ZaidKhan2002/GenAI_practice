@@ -79,7 +79,7 @@ class LogRequests:
 
         finally:
             # Successful health checks run every few seconds: keep them quiet
-            quiet = scope["path"] == "/health" and status == 200
+            quiet = scope["path"] in ("/health", "/ready") and status == 200
 
             logger.log(
                 logging.DEBUG if quiet else logging.INFO,

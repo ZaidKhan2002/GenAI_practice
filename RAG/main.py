@@ -36,6 +36,7 @@ from rag.retrieval import (
 )
 from rag.validation import answer_rag_query
 from rag.observability import LogRequests, setup_logging
+from rag.health import check_ollama
 
 
 # ==================================================
@@ -236,6 +237,15 @@ class AskResponse(BaseModel):
 def health_check():
     return {"status": "healthy"}
 
+@app.get("/ready")
+def readiness_check():
+    status = check_ollama()
+
+    return JSONResponse(
+        status_code=200 if status == "ok" else 503,
+        content={"status": "ready" if status == "ok" else "not_ready",
+                 "ollama": status},
+    )
 
 @app.post(
     "/ask",

@@ -27,13 +27,15 @@ st.set_page_config(page_title="Finance RAG", page_icon="📊", layout="centered"
 # API CLIENT
 # ==================================================
 
-def api_is_up():
-    """True if the FastAPI server answers its health check."""
+def api_status():
+    """Return "ready", "not_ready" or "down"."""
 
     try:
-        return requests.get(f"{API_URL}/health", timeout=2).ok
+        response = requests.get(f"{API_URL}/ready", timeout=5)
     except requests.RequestException:
-        return False
+        return "down"
+
+    return "ready" if response.ok else "not_ready"
 
 
 def ask_api(question):
@@ -127,11 +129,15 @@ if "history" not in st.session_state:
 # Sidebar: server status and example questions
 with st.sidebar:
 
-    if api_is_up():
-        st.success("API connected")
+    status = api_status()
+
+    if status == "ready":
+        st.success("API ready")
+    elif status == "not_ready":
+        st.warning("API is up, but Ollama or the model isn't available")
     else:
         st.error("API not reachable")
-        st.caption(f"Check that the API is running at {API_URL}")
+        st.caption(f"It may still be starting. API address: {API_URL}")
 
     st.subheader("Try an example")
     clicked_example = None
